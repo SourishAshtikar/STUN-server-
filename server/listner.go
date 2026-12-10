@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"sync"
@@ -55,24 +57,35 @@ func listener(tcpAddr, udpAddr string) {
 }
 
 func handleUDPConnection(conn net.PacketConn) {
-	buffer := make([]byte, 1500) //Create a 1500 bytes buffer to read incoming UDP packets
+	//Create a buffer to read inccoming UDP packets of size 1550 Bytes
+	buffer := make([]byte, 1500)
+	stunBindingRequest := []byte{0x00, 0x01}
+
 	for {
 		n, addr, err := conn.ReadFrom(buffer)
 		if err != nil {
 			log.Println("Error reading from UDP connection:", err)
 			continue
 		}
+
+		// Validate on buffer BEFORE allocating a new slice
+		if n < 20 || !bytes.Equal(buffer[0:2], stunBindingRequest) {
+			log.Println("Invalid or too short STUN packet from", addr)
+			continue
+		}
+
 		packet := make([]byte, n)
 		copy(packet, buffer[:n])
-
 		go processSTUNMessage(packet, addr, conn)
 	}
 }
+
 func handleTCPListener(l net.Listener) {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
-			log.Fatal("Error Accepting TCP Connection: %v", err)
+			log.Printf("Error accepting TCP connection: %v\n", err)
+			continue
 		}
 		go handleTCPConnection(conn)
 	}
@@ -81,10 +94,25 @@ func handleTCPListener(l net.Listener) {
 func handleTCPConnection(conn net.Conn) {
 	defer conn.Close()
 	fmt.Println("New TCP connection from", conn.RemoteAddr())
+
+	// Read at least the 20-byte STUN header so the client doesn't get a TCP RST
+	header := make([]byte, 20)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		log.Println("Failed reading TCP STUN header:", err)
+		return
+	}
+
+	if !bytes.Equal(header[0:2], []byte{0x00, 0x01}) {
+		log.Println("Invalid TCP STUN message type from", conn.RemoteAddr())
+		return
+	}
+
+	conn.Write([]byte("Your Public IP is: " + conn.RemoteAddr().String() + "\n"))
 }
 
 func processSTUNMessage(packet []byte, addr net.Addr, conn net.PacketConn) {
 	fmt.Printf("Received %d bytes from %s\n", len(packet), addr)
+	conn.WriteTo([]byte("Your Public IP is: "+addr.String()+"\n"), addr)
 }
 
 func main() {
